@@ -1,0 +1,190 @@
+# Copy this file to terraform.tfvars (never committed: .gitignore) and fill it
+# in. Terraform reads terraform.tfvars automatically.
+#
+# As shipped, the switch configuration below is empty, so `terraform plan`
+# only reads the switch and proposes no change. Fill in one section at a
+# time, and read every plan before you apply it.
+
+# ---------------------------------------------------------------------------
+# Interface names. This file names interfaces as the switch's NETCONF server
+# does, not as the CLI does. The CLI never shows these short names; they are
+# the keys of the switch's NETCONF interface list:
+#
+#   CLI (show running-config)           NETCONF (this file)
+#   TFGigabitEthernet 0/1 ... 0/48      TF0/1 ... TF0/48     SFP28 ports
+#   HundredGigabitEthernet 0/49 ... 56  Hu0/49 ... Hu0/56    100G ports
+#   interface VLAN 1, VLAN 100          Vl1, Vl100           SVIs (Vl<id>)
+#   Mgmt 0                              Mg0                  out-of-band port
+#   Null 0                              Nu0                  null interface
+#   interface AggregatePort 10          Ag10                 aggregate ports
+#
+# An SVI is the switch's own IP interface in a VLAN (Vl100 is VLAN 100's). A
+# VLAN itself (`show vlan`) is not an interface: it is named by its number, in
+# protected_vlans and vlans. So protecting VLAN 100 and protecting Vl100 guard
+# different things.
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# Connection. Secrets are never in this file: set FSNETCONF_PASSWORD and, if
+# the jump host key has a passphrase, FSNETCONF_JUMP_KEY_PASSPHRASE.
+# ---------------------------------------------------------------------------
+
+switch_host     = "192.0.2.10"
+switch_username = "<switch login>"
+# switch_port      = 830
+# known_hosts_file = "~/.ssh/known_hosts"
+
+jump_host = {
+  host             = "<jump host address>"
+  username         = "<jump host login>"
+  private_key_file = "~/.ssh/id_rsa"
+}
+# Without a jump host:
+# jump_host = null
+
+# rpc_timeout_seconds     = 60
+# confirm_timeout_seconds = 120
+
+# ---------------------------------------------------------------------------
+# Protections: what the provider must never write. Nothing is protected
+# unless it is listed here. List what a mistake in this configuration must
+# never be able to change, typically the path you manage the switch through:
+# the uplink that carries it, the management SVI, the out-of-band port, and
+# their VLANs. A protected interface's settings are never written. A
+# protected VLAN's entry is never created, renamed or deleted, but ports may
+# still carry it.
+# ---------------------------------------------------------------------------
+
+protected_interfaces = ["Mg0"]
+protected_vlans      = []
+# For example:
+# protected_interfaces = ["TF0/48", "Vl100", "Mg0"]
+# protected_vlans      = [1, 100]
+
+# Copy running to startup after every change. Off: a reload loses every
+# change Terraform made since the last save. Alternatively, the switch can
+# save NETCONF commits itself: `netconf commit auto-save`.
+#
+# Startup is written only after an apply that modifies at least one
+# resource on the switch: it adds, changes or destroys one, and writes it.
+# - Switching this setting on modifies none: the plan shows only the
+#   `provider` output, the apply writes nothing, and nothing is saved.
+# - Nor does a resource change that writes nothing: an import (adopt = true),
+#   an `interfaces` entry with no settings, a switchport value already set.
+# - The save comes with the next write, and copies the whole of running,
+#   including every change not saved before.
+save_to_startup = false
+
+# ---------------------------------------------------------------------------
+# VLANs, keyed by VLAN id. adopt = true for a VLAN that already exists on the
+# switch: `terraform plan -var discover=true` lists them (output switch_vlans).
+# ---------------------------------------------------------------------------
+
+vlans = {
+  # "20"  = { name = "servers" }
+  # "30"  = { name = "storage" }
+  # "99"  = { name = "existing-vlan", adopt = true }
+}
+
+# ---------------------------------------------------------------------------
+# Port settings, keyed by NETCONF short name (see "Interface names" at the
+# top: TF0/5, Hu0/49, Vl<id>; not the CLI's "TFGigabitEthernet 0/5"). Only
+# what you set is written.
+# ---------------------------------------------------------------------------
+
+interfaces = {
+  # "TF0/5"  = { description = "server-01" }
+  # "TF0/6"  = { description = "server-02", mtu = 9000 }
+  # "TF0/40" = { description = "unused", enable = false }
+  # "Hu0/49" = { description = "uplink" }
+}
+
+# ---------------------------------------------------------------------------
+# Switchports, keyed by NETCONF short name.
+#   access: vlan is the port's VLAN
+#   trunk:  vlan is the native VLAN; allowed_vlans its VLANs, or "all".
+#           List the native VLAN in allowed_vlans too: many switches drop a
+#           trunk's untagged traffic when it is not.
+# A VLAN a port uses need not be in `vlans` above: VLAN 1, or any VLAN that
+# already exists on the switch, works as it is.
+# Removing an entry returns the port to the switch's defaults (access, VLAN
+# 1) unless on_destroy = "fail".
+# ---------------------------------------------------------------------------
+
+switchports = {
+  # "TF0/5"  = { mode = "access", vlan = 20 }
+  # "TF0/6"  = { mode = "access", vlan = 30 }
+  # "TF0/47" = { mode = "trunk", vlan = 1, allowed_vlans = "1,20,30" }
+  # "Hu0/49" = { mode = "trunk", vlan = 1, allowed_vlans = "all", on_destroy = "fail" }
+}
+
+# ---------------------------------------------------------------------------
+# Speeds of the 100G ports (Hu0/49-Hu0/56): "40G" or "100G". A port without
+# an entry is left as it is; removing an entry returns it to 100G, the
+# switch's default. A change takes the link down while it renegotiates.
+# The SFP28 ports' speeds (per group of four) are set on the CLI.
+# ---------------------------------------------------------------------------
+
+interface_speeds = {
+  # "Hu0/55" = "40G"
+}
+
+# ---------------------------------------------------------------------------
+# Link aggregation (LACP and static groups), keyed by the group's number
+# ("10" is the aggregate port Ag10, `interface AggregatePort 10` on the CLI).
+#
+#   load_balance      src-mac, dst-mac, src-dst-mac, src-ip, dst-ip, src-dst-ip;
+#                     leave it out to follow the switch-wide method (lacp below)
+#   min_links         1-16: fewer members up than this, and the group is down
+#   min_links_action  "shutdown": then shut the group down. Caution: on this
+#                     switch it can leave a member port shut down after its
+#                     group is gone; check the ports after removing a group
+#                     that had it.
+#   members           the group's ports:
+#     mode            "active" or "passive" (LACP), or "static" (no LACP: ESXi's
+#                     standard virtual switch)
+#     short_timeout   true: LACPDUs every second (LACP modes only)
+#     port_priority   0-65535, default 32768 (LACP modes only). Written through
+#                     OpenConfig: if a firmware refuses it, nothing changes and
+#                     the error says so
+#     on_destroy      "remove" (default) or "fail", as for switchports
+#
+# A GROUP IS AN INTERFACE, "Ag<N>": its VLANs go in switchports and its
+# description, shutdown and MTU in interfaces, under "Ag10", like a port's.
+#
+# A MEMBER PORT HAS NO SWITCHPORT SETTINGS OR MTU OF ITS OWN: joining a group
+# removes them, and leaving gives the switch's defaults, access in VLAN 1 and
+# the default MTU. So a member must not be in switchports, nor set mtu in
+# interfaces (the plan refuses both); its description is fine. To move a port
+# into a group, take it out of switchports (and its mtu out of interfaces) and
+# add it to the group's members in the same change; to take it out, the
+# reverse. Every plan that removes a member says what the port gets.
+# ---------------------------------------------------------------------------
+
+aggregate_ports = {
+  # "10" = {
+  #   load_balance = "src-dst-ip"
+  #   members = {
+  #     "TF0/21" = { mode = "active", short_timeout = true }
+  #     "TF0/22" = { mode = "active", short_timeout = true }
+  #   }
+  # }
+  # "11" = {           # to an ESXi host's standard vSwitch ("Route based on IP hash")
+  #   members = {
+  #     "TF0/23" = { mode = "static" }
+  #     "TF0/24" = { mode = "static" }
+  #   }
+  # }
+}
+# and, for the groups' VLANs and descriptions, in switchports and interfaces:
+#   switchports = { "Ag10" = { mode = "trunk", vlan = 1, allowed_vlans = "1,20,30" } }
+#   interfaces  = { "Ag10" = { description = "server-01 (LACP)" } }
+
+# The switch-wide LACP settings, or null to leave them alone. Setting this
+# back to null returns them to the switch's defaults (system priority 32768,
+# load balancing "enhanced profile").
+lacp = null
+# lacp = {
+#   system_priority = 4096
+#   load_balance    = "src-dst-ip"
+# }

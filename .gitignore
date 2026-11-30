@@ -1,0 +1,23 @@
+# Build output
+/bin/
+*.exe
+terraform-provider-fsnetconf
+
+# Terraform working files
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+crash.log
+crash.*.log
+*.tfplan
+# Your copy of terraform.tfvars.example holds your switch's and jump host's
+# addresses; the .example file stays tracked.
+terraform.tfvars
+tf-debug*.log
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
